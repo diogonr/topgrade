@@ -1,0 +1,141 @@
+name: Sync and release Topgrade
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: topgrade-stable
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.repository == 'diogonr/topgrade' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      upstream: ${{ steps.plan.outputs.upstream }}
+      sha: ${{ steps.plan.outputs.sha }}
+      tree: ${{ steps.plan.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          upstream=$(gh api repos/topgrade-rs/topgrade/releases/latest --jq .tag_name)
+          [[ $upstream =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # A fork fix can ship against the same upstream release. New versions start at 1.
+          read -r version revision < .github/fork/revision
+          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $revision =~ ^[1-9][0-9]*$ ]]
+          if [[ $version != "$upstream" ]]; then revision=1; fi
+          tag="$upstream-stickler.$revision"
+          git fetch --no-tags https://github.com/topgrade-rs/topgrade.git "refs/tags/$upstream"
+          sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          state=$(bash .github/fork/release-state.sh "$tag" "$sha")
+          if [[ $state == published ]]; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          tree=$(bash .github/fork/candidate.sh "$sha")
+          echo "Building $tag from $sha with tree $tree"
+          printf 'tag=%s\nupstream=%s\nsha=%s\ntree=%s\n' "$tag" "$upstream" "$sha" "$tree" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: discover
+    if: needs.discover.outputs.tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
+      TREE: ${{ needs.discover.outputs.tree }}
+      TAG: ${{ needs.discover.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Materialize the exact candidate
+        run: |
+          test "$(bash .github/fork/candidate.sh "$UPSTREAM_SHA")" = "$TREE"
+          git checkout-index --all --prefix="$RUNNER_TEMP/candidate/"
+      - name: Check the library, tests and CLI
+        run: |
+          cd "$RUNNER_TEMP/candidate"
+          rustup component add clippy rustfmt
+          cargo fmt --all -- --check
+          msrv=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '.packages[0].rust_version')
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          cargo +"$msrv" check --locked --all-features
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked
+          # Check self-update above, but ship without it. It installs upstream binaries.
+          cargo build --locked --release --lib --bin topgrade
+          version=${TAG#v}
+          test "$(target/release/topgrade --version)" = "topgrade ${version%-stickler.*}"
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          tar -czf "$RUNNER_TEMP/topgrade-$TAG-$target.tar.gz" LICENSE -C target/release topgrade
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: topgrade-${{ matrix.os }}
+          path: ${{ runner.temp }}/topgrade-${{ env.TAG }}-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [discover, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      UPSTREAM: ${{ needs.discover.outputs.upstream }}
+      UPSTREAM_SHA: ${{ needs.discover.outputs.sha }}
+      TREE: ${{ needs.discover.outputs.tree }}
+      TAG: ${{ needs.discover.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: topgrade-*
+          path: ${{ runner.temp }}/dist
+      - name: Publish only the source tree tested on both platforms
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(bash .github/fork/candidate.sh "$UPSTREAM_SHA")" = "$TREE"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          state=$(bash .github/fork/release-state.sh "$TAG" "$UPSTREAM_SHA")
+          if [[ $state == published ]]; then exit 0; fi
+          dist="$RUNNER_TEMP/dist"
+          linux="topgrade-$TAG-x86_64-unknown-linux-gnu.tar.gz"
+          mac="topgrade-$TAG-aarch64-apple-darwin.tar.gz"
+          mv "$dist/topgrade-ubuntu-24.04/$linux" "$dist/topgrade-macos-latest/$mac" "$dist/"
+          (cd "$dist" && test -s "$linux" && test -s "$mac" && sha256sum "$linux" "$mac" > SHA256SUMS)
+          commit=$GITHUB_SHA
+          if [[ $(git rev-parse 'HEAD^{tree}') != "$TREE" ]]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            commit=$(git commit-tree "$TREE" -p HEAD -p "$UPSTREAM_SHA" -m "chore: sync Topgrade $UPSTREAM")
+          fi
+          git push --atomic origin "$commit:refs/heads/main" "$commit:refs/tags/$TAG"
+          gh release create "$TAG" --verify-tag --title "Topgrade $TAG" \
+            --notes "Based on [Topgrade $UPSTREAM](https://github.com/topgrade-rs/topgrade/releases/tag/$UPSTREAM) at $UPSTREAM_SHA. For Cargo, pin the git dependency to tag \`$TAG\` in https://github.com/diogonr/topgrade.git." \
+            "$dist/$linux" "$dist/$mac" "$dist/SHA256SUMS"

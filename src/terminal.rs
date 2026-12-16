@@ -44,10 +44,12 @@ pub fn shell() -> Result<PathBuf> {
 
 #[expect(clippy::disallowed_methods)]
 pub fn run_shell() -> Result<()> {
-    Command::new(shell()?)
-        .env("IN_TOPGRADE", "1")
-        .current_dir(OLD_CWD.get().expect("OLD_CWD should be set at this point"))
-        .status_checked()
+    let mut command = Command::new(shell()?);
+    // Only the CLI changes into a temporary directory before running steps.
+    if let Some(cwd) = OLD_CWD.get() {
+        command.current_dir(cwd);
+    }
+    command.env("IN_TOPGRADE", "1").status_checked()
 }
 
 struct Terminal {

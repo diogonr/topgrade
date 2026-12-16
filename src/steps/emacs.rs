@@ -23,6 +23,12 @@ pub struct Emacs {
     doom: Option<PathBuf>,
 }
 
+impl Default for Emacs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Emacs {
     fn directory_path() -> Option<PathBuf> {
         #[cfg(unix)]

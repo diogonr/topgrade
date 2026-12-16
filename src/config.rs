@@ -1863,9 +1863,9 @@ impl Config {
 
     /// After loading the config file, filter directives consist of 3 parts:
     ///
-    ///     1. directives from the configuration file
-    ///     2. directives from the CLI options `--log-filter`
-    ///     3. `debug`, which would be enabled if the `--verbose` option is present
+    /// 1. directives from the configuration file
+    /// 2. directives from the CLI options `--log-filter`
+    /// 3. `debug`, which would be enabled if the `--verbose` option is present
     ///
     /// Previous directive will be overwritten if a directive with the same target
     /// appear later.

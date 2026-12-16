@@ -43,7 +43,11 @@ mod self_renamer;
 #[cfg(feature = "self-update")]
 mod self_update;
 mod step;
-mod steps;
+pub mod steps;
+pub use config::{CommandLineArgs as Args, Config as Settings};
+pub use execution_context::{ExecutionContext, RunType};
+pub use runner::{Runner, StepResult as Outcome};
+pub use step::Step as Integration;
 mod sudo;
 mod terminal;
 #[cfg(unix)]
@@ -465,4 +469,9 @@ fn main() {
             exit(1);
         }
     }
+}
+
+/// Run the Topgrade CLI and exit the process.
+pub fn cli() {
+    main()
 }

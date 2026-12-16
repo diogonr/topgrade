@@ -582,13 +582,11 @@ pub enum SudoKind {
     Sudo,
     // and WinSudo is skipped, making it unused.
     #[cfg(not(windows))]
-    #[expect(unused, reason = "WinSudo is windows-only")]
     #[serde(skip)]
     WinSudo,
 
     // On unix, Sudo is skipped and unused
     #[cfg(windows)]
-    #[expect(unused, reason = "Sudo is unix-only")]
     #[serde(skip)]
     Sudo,
     // and "sudo" in the config file means WinSudo.
