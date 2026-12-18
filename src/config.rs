@@ -1027,6 +1027,21 @@ impl CommandLineArgs {
 
 /// Represents the application configuration
 ///
+/// What a library caller decides for one run. The configuration file decides the rest.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Print each command instead of running it. Read-only probes still run.
+    pub dry_run: bool,
+    /// Report skipped steps, with the reason.
+    pub show_skipped: bool,
+    /// Ask after a failed step whether to retry, instead of recording the failure.
+    pub ask_retry: bool,
+    /// Send a desktop notification when the run ends.
+    pub notify_end: bool,
+    /// The configuration file, instead of the one in the configuration directory.
+    pub config: Option<PathBuf>,
+}
+
 /// The struct holds the loaded configuration file, as well as the arguments parsed from the command line.
 /// Its provided methods decide the appropriate options based on combining the configuration file and the
 /// command line arguments.
@@ -1062,6 +1077,23 @@ impl Config {
             config_file,
             allowed_steps,
         })
+    }
+
+    /// Load the configuration for a library caller. `options` win over the configuration file.
+    pub fn for_library(options: Options) -> Result<Self> {
+        let mut opt = CommandLineArgs::try_parse_from(["topgrade"])?;
+        opt.dry_run = options.dry_run;
+        opt.show_skipped = options.show_skipped;
+        opt.config = options.config;
+        let mut config = Self::load(opt)?;
+        let misc = config.config_file.misc.get_or_insert_with(Misc::default);
+        misc.ask_retry = Some(options.ask_retry);
+        misc.notify_end = Some(if options.notify_end {
+            NotifyEnd::Always
+        } else {
+            NotifyEnd::Never
+        });
+        Ok(config)
     }
 
     /// Launch an editor to edit the configuration

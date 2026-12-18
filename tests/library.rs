@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 
 use clap::Parser;
-use topgrade::{Args, ExecutionContext, Integration, Outcome, Runner, Settings};
+use topgrade::{Args, ExecutionContext, Integration, Options, Outcome, Runner, Settings};
 
 #[test]
 fn dispatch_without_running_an_updater() -> color_eyre::Result<()> {
@@ -50,13 +50,17 @@ fn dispatch_without_running_an_updater() -> color_eyre::Result<()> {
 fn run_reports_each_custom_command() -> color_eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("topgrade.toml");
+    // The options win over the file: no retry prompt and no notification.
     std::fs::write(
         &file,
-        "[misc]\nonly = [\"custom_commands\"]\n\n[commands]\nfine = \"true\"\nbroken = \"exit 42\"\n",
+        "[misc]\nonly = [\"custom_commands\"]\nask_retry = true\nnotify_end = \"always\"\n\n[commands]\nfine = \"true\"\nbroken = \"exit 42\"\n",
     )?;
-    let flags = ["topgrade", "--no-ask-retry", "--no-tmux", "--config"];
-    let args = Args::try_parse_from(flags.iter().map(OsStr::new).chain([file.as_os_str()]))?;
-    let report = topgrade::run(&Settings::load(args)?)?;
+    let settings = Settings::for_library(Options {
+        config: Some(file),
+        ..Options::default()
+    })?;
+    assert!(!settings.ask_retry());
+    let report = topgrade::run(&settings)?;
     assert_eq!(
         report.steps,
         [
