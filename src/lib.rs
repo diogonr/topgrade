@@ -44,7 +44,7 @@ mod self_renamer;
 mod self_update;
 mod step;
 pub mod steps;
-pub use config::{CommandLineArgs as Args, Config as Settings};
+pub use config::{CommandLineArgs as Args, Config as Settings, Options};
 pub use execution_context::{ExecutionContext, RunType};
 pub use runner::{Runner, StepResult as Outcome};
 pub use step::Step as Integration;
