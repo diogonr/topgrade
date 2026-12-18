@@ -45,3 +45,25 @@ fn dispatch_without_running_an_updater() -> color_eyre::Result<()> {
     assert!(runner.report()[1].1.failed());
     Ok(())
 }
+
+#[test]
+fn run_reports_each_custom_command() -> color_eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("topgrade.toml");
+    std::fs::write(
+        &file,
+        "[misc]\nonly = [\"custom_commands\"]\n\n[commands]\nfine = \"true\"\nbroken = \"exit 42\"\n",
+    )?;
+    let flags = ["topgrade", "--no-ask-retry", "--no-tmux", "--config"];
+    let args = Args::try_parse_from(flags.iter().map(OsStr::new).chain([file.as_os_str()]))?;
+    let report = topgrade::run(&Settings::load(args)?)?;
+    assert_eq!(
+        report.steps,
+        [
+            ("fine".to_owned(), Outcome::Success),
+            ("broken".to_owned(), Outcome::Failure)
+        ]
+    );
+    assert!(report.failed && !report.interrupted);
+    Ok(())
+}

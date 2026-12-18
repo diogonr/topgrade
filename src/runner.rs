@@ -11,6 +11,7 @@ use crate::execution_context::ExecutionContext;
 use crate::step::Step;
 use crate::terminal::{ShouldRetry, Status, print_error, print_warning, report_status, should_retry};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepResult {
     Success,
     Failure,
@@ -179,5 +180,13 @@ impl<'a> Runner<'a> {
 
     pub fn report(&self) -> &Report<'_> {
         &self.report
+    }
+
+    /// The outcomes in the order the steps ran, with owned names.
+    pub fn into_report(self) -> Vec<(String, StepResult)> {
+        self.report
+            .into_iter()
+            .map(|(key, result)| (key.into_owned(), result))
+            .collect()
     }
 }
