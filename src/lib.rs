@@ -124,9 +124,8 @@ fn select_sudo(configured: Option<SudoKind>, elevated: bool, prefix: Option<&str
     }
 }
 
-fn run() -> Result<()> {
+fn cli_run() -> Result<()> {
     install_color_eyre()?;
-    ctrlc::set_handler();
 
     let opt = CommandLineArgs::parse();
     // Set up the logger with the filter directives from:
@@ -176,6 +175,43 @@ fn run() -> Result<()> {
     let config = Config::load(opt)?;
     // Update the logger with the full filter directives.
     update_tracing(&reload_handle, &config.tracing_filter_directives())?;
+
+    if config.run_in_tmux() && env::var("TOPGRADE_INSIDE_TMUX").is_err() {
+        #[cfg(unix)]
+        {
+            tmux::run_in_tmux(config.tmux_config()?)?;
+            return Ok(());
+        }
+    }
+
+    if run(&config)?.failed {
+        Err(StepFailed.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// What one run did.
+pub struct Report {
+    /// Each step's outcome, in the order the steps ran.
+    pub steps: Vec<(String, Outcome)>,
+    /// Whether a step or a post command failed.
+    pub failed: bool,
+    /// Whether the run stopped early because the operator quit.
+    pub interrupted: bool,
+}
+
+/// Run the configured steps once, as the CLI does after loading its configuration.
+///
+/// It prints the CLI's output and summary to stdout and handles SIGINT by setting a flag, so a
+/// step's child gets the interrupt and the run asks whether to retry. It changes into a temporary
+/// directory for the run. It never starts tmux: only the CLI does. A failed step is a row in the
+/// report, not an error. An error means the run stopped before its summary, for example because the
+/// operator declined to run as root or to continue past breaking changes.
+pub fn run(config: &Settings) -> Result<Report> {
+    ctrlc::set_handler();
+    let system_locale = sys_locale::get_locale().unwrap_or("en".to_string());
+    rust_i18n::set_locale(&system_locale);
     set_title(config.set_title());
     display_time(config.display_time());
     set_desktop_notifications(config.notify_each_step());
@@ -188,18 +224,10 @@ fn run() -> Result<()> {
     debug!("self-update Feature Enabled: {:?}", cfg!(feature = "self-update"));
     debug!("Configuration: {:?}", config);
 
-    if config.run_in_tmux() && env::var("TOPGRADE_INSIDE_TMUX").is_err() {
-        #[cfg(unix)]
-        {
-            tmux::run_in_tmux(config.tmux_config()?)?;
-            return Ok(());
-        }
-    }
-
     // Some steps (like mise or pi) have different behavior when ran in a project directory.
     //  Since Topgrade only handles global updates, run all commands in a temporary directory.
     let temp_cwd = TempCwd::new()?;
-    OLD_CWD.set(temp_cwd.old_cwd.clone()).unwrap();
+    OLD_CWD.get_or_init(|| temp_cwd.old_cwd.clone());
 
     let elevated = is_elevated();
 
@@ -209,7 +237,7 @@ fn run() -> Result<()> {
             "Topgrade should not be run as root, it will run commands with sudo or equivalent where needed."
         ));
         if !prompt_yesno(&t!("Continue?"))? {
-            exit(1)
+            return Err(io::Error::from(io::ErrorKind::Interrupted)).context("Declined to run as root");
         }
     }
 
@@ -231,7 +259,7 @@ fn run() -> Result<()> {
     let ctx = execution_context::ExecutionContext::new(
         run_type,
         sudo,
-        &config,
+        config,
         #[cfg(target_os = "linux")]
         &distribution,
     );
@@ -257,7 +285,7 @@ fn run() -> Result<()> {
     };
 
     // Held until `run()` returns — dropping would stop the background thread.
-    let _sudo_loop_guard = spawn_sudo_loop(&ctx, &config)?;
+    let _sudo_loop_guard = spawn_sudo_loop(&ctx, config)?;
 
     if let Some(commands) = config.pre_commands() {
         for (name, command) in commands {
@@ -266,6 +294,7 @@ fn run() -> Result<()> {
         }
     }
 
+    let mut interrupted = false;
     let mut total = 0;
     let steps: Vec<(Step, Option<usize>)> = config
         .steps()?
@@ -291,6 +320,7 @@ fn run() -> Result<()> {
             {
                 println!();
                 debug!("Interrupted (possibly with 'q' during retry prompt). Printing summary.");
+                interrupted = true;
                 break;
             }
             Err(error) => return Err(error),
@@ -412,7 +442,11 @@ fn run() -> Result<()> {
         report_status(Status::Done, Some(t!("Topgrade finished successfully")));
     }
 
-    if failed { Err(StepFailed.into()) } else { Ok(()) }
+    Ok(Report {
+        steps: runner.into_report(),
+        failed,
+        interrupted,
+    })
 }
 
 fn spawn_sudo_loop(
@@ -448,7 +482,7 @@ fn spawn_sudo_loop(
 }
 
 fn main() {
-    match run() {
+    match cli_run() {
         Ok(()) => {
             exit(0);
         }

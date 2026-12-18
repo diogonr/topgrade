@@ -14,7 +14,6 @@ use etcetera::base_strategy::BaseStrategy;
 use rust_i18n::t;
 use semver::Version;
 use std::path::PathBuf;
-use std::process::exit;
 use std::sync::LazyLock;
 use std::{env, fs};
 
@@ -67,7 +66,7 @@ pub(crate) fn run() -> Result<()> {
         if prompt_yesno(&t!("Continue?"))? {
             write_keep_file()?;
         } else {
-            exit(1);
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted)).context("Declined the breaking changes");
         }
     }
 
