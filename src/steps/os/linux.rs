@@ -25,6 +25,7 @@ use crate::utils::{PathExt, require, require_flatpak, require_one, which};
 use crate::{HOME_DIR, output_changed_message};
 
 static OS_RELEASE_PATH: &str = "/etc/os-release";
+const RPM_OSTREE: &str = "/usr/bin/rpm-ostree";
 
 pub fn upgrade_linux(ctx: &ExecutionContext) -> Result<()> {
     print_separator(t!("System update"));
@@ -205,7 +206,7 @@ impl Distribution {
             Distribution::Arch => archlinux::upgrade_arch_linux(ctx),
             Distribution::Omarchy => upgrade_omarchy(ctx),
             Distribution::CentOS | Distribution::Fedora => upgrade_redhat(ctx),
-            Distribution::FedoraImmutable => upgrade_fedora_immutable(ctx),
+            Distribution::FedoraImmutable => upgrade_rpm_ostree(ctx),
             Distribution::ClearLinux => upgrade_clearlinux(ctx),
             Distribution::Debian => upgrade_debian(ctx),
             Distribution::Gentoo => upgrade_gentoo(ctx),
@@ -303,11 +304,9 @@ fn upgrade_wolfi_linux(ctx: &ExecutionContext) -> Result<()> {
 }
 
 fn upgrade_redhat(ctx: &ExecutionContext) -> Result<()> {
-    if let Some(ostree) = which("rpm-ostree")?
-        && ctx.config().rpm_ostree()
-    {
-        return ctx.execute(ostree).arg("upgrade").status_checked();
-    };
+    if ctx.config().rpm_ostree() && Path::new(RPM_OSTREE).is_file() {
+        return upgrade_rpm_ostree(ctx);
+    }
 
     let dnf = require_one(["dnf", "yum"])?;
     let sudo = ctx.require_sudo()?;
@@ -349,11 +348,18 @@ fn upgrade_nilrt(ctx: &ExecutionContext) -> Result<()> {
     sudo.execute(ctx, &opkg)?.arg("upgrade").status_checked()
 }
 
-fn upgrade_fedora_immutable(ctx: &ExecutionContext) -> Result<()> {
-    let ostree = require("rpm-ostree")?;
-    ctx.execute(ostree).arg("upgrade").status_checked()?;
+fn upgrade_rpm_ostree(ctx: &ExecutionContext) -> Result<()> {
+    Path::new(RPM_OSTREE).require()?;
+    rpm_ostree_upgrade_command(ctx)?.status_checked()
+}
 
-    Ok(())
+fn rpm_ostree_upgrade_command(ctx: &ExecutionContext) -> Result<crate::executor::Executor> {
+    // Use the system binary, not a program from the caller's PATH, when elevating.
+    // Reuse pre_sudo credentials instead of triggering a separate polkit prompt over SSH.
+    let sudo = ctx.require_sudo()?;
+    let mut command = sudo.execute(ctx, RPM_OSTREE)?;
+    command.arg("upgrade");
+    Ok(command)
 }
 
 fn upgrade_bedrock_strata(ctx: &ExecutionContext) -> Result<()> {
@@ -1484,6 +1490,54 @@ mod tests {
     #[test]
     fn test_manjaro_arm() {
         test_template(include_str!("os_release/manjaro-arm"), Distribution::Arch);
+    }
+
+    #[test]
+    fn rpm_ostree_uses_the_configured_sudo() -> Result<()> {
+        use crate::config::{Config, Options};
+        use crate::execution_context::RunType;
+        use crate::sudo::{Sudo, SudoKind};
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        // Run in a child so the private PATH cannot affect other tests.
+        const FIXTURE: &str = "TOPGRADE_TEST_RPM_OSTREE";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            let config = Config::for_library(Options {
+                config: Some(PathBuf::from(dir).join("topgrade.toml")),
+                ..Options::default()
+            })?;
+            let sudo = Sudo::new(SudoKind::Sudo)?;
+            let distribution = Ok(Distribution::FedoraImmutable);
+            let ctx = ExecutionContext::new(RunType::Wet, Some(sudo), &config, &distribution);
+            return rpm_ostree_upgrade_command(&ctx)?.status_checked();
+        }
+
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("topgrade.toml"), "[misc]\n")?;
+        let sudo = "#!/bin/sh\nset -e\n[ \"$#\" -eq 2 ]\n[ \"$1\" = /usr/bin/rpm-ostree ]\n[ \"$2\" = upgrade ]\nprintf '%s\\n' \"$2\" >> \"$TOPGRADE_TEST_RPM_OSTREE/calls\"\n";
+        for (program, script) in [("sudo", sudo), ("rpm-ostree", "#!/bin/sh\nexit 42\n")] {
+            let path = dir.path().join(program);
+            fs::write(&path, script)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
+        #[expect(clippy::disallowed_methods)]
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                concat!(module_path!(), "::rpm_ostree_uses_the_configured_sudo")
+                    .split_once("::")
+                    .unwrap()
+                    .1,
+            ])
+            .env(FIXTURE, dir.path())
+            .env("PATH", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        assert_eq!(fs::read_to_string(dir.path().join("calls"))?, "upgrade\n");
+        Ok(())
     }
 
     #[test]
